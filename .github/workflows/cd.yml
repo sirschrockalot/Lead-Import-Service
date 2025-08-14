@@ -1,0 +1,277 @@
+name: CD Pipeline
+
+on:
+  push:
+    branches: [ main ]
+  release:
+    types: [ published ]
+
+env:
+  NODE_VERSION: '18'
+  REGISTRY: ghcr.io
+  IMAGE_NAME: ${{ github.repository }}
+
+jobs:
+  # Deploy to Staging
+  deploy-staging:
+    name: Deploy to Staging
+    runs-on: ubuntu-latest
+    environment: staging
+    if: github.ref == 'refs/heads/main'
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Run staging tests
+        run: npm run test:staging
+        env:
+          MONGODB_URI: ${{ secrets.STAGING_MONGODB_URI }}
+          NODE_ENV: staging
+
+      - name: Deploy to staging environment
+        run: |
+          # Deploy to staging (Kubernetes, Docker Swarm, etc.)
+          echo "Deploying to staging environment..."
+          # Add your deployment logic here
+          
+          # Example for Kubernetes:
+          # kubectl config use-context staging
+          # kubectl apply -f k8s/staging/
+          # kubectl rollout status deployment/lead-import-service -n staging
+
+      - name: Run smoke tests
+        run: |
+          # Wait for deployment to be ready
+          sleep 30
+          
+          # Run smoke tests against staging
+          npm run test:smoke
+        env:
+          STAGING_URL: ${{ secrets.STAGING_URL }}
+
+      - name: Notify staging deployment
+        run: |
+          echo "Successfully deployed to staging!"
+          # Add notification logic (Slack, email, etc.)
+
+  # Deploy to Production
+  deploy-production:
+    name: Deploy to Production
+    runs-on: ubuntu-latest
+    environment: production
+    needs: deploy-staging
+    if: github.event_name == 'release' || (github.ref == 'refs/heads/main' && github.event_name == 'push')
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Run production tests
+        run: npm run test:production
+        env:
+          MONGODB_URI: ${{ secrets.PRODUCTION_MONGODB_URI }}
+          NODE_ENV: production
+
+      - name: Deploy to production environment
+        run: |
+          # Deploy to production
+          echo "Deploying to production environment..."
+          
+          # Example for Kubernetes:
+          # kubectl config use-context production
+          # kubectl apply -f k8s/production/
+          # kubectl rollout status deployment/lead-import-service -n production
+
+      - name: Run production smoke tests
+        run: |
+          # Wait for deployment to be ready
+          sleep 60
+          
+          # Run smoke tests against production
+          npm run test:smoke:production
+        env:
+          PRODUCTION_URL: ${{ secrets.PRODUCTION_URL }}
+
+      - name: Create deployment tag
+        run: |
+          git config --local user.email "action@github.com"
+          git config --local user.name "GitHub Action"
+          git tag -a "deploy-$(date +%Y%m%d-%H%M%S)" -m "Production deployment"
+          git push origin --tags
+
+      - name: Notify production deployment
+        run: |
+          echo "Successfully deployed to production!"
+          # Add notification logic (Slack, email, etc.)
+
+  # Rollback Job (Manual trigger)
+  rollback:
+    name: Rollback Deployment
+    runs-on: ubuntu-latest
+    environment: production
+    if: github.event_name == 'workflow_dispatch'
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Rollback deployment
+        run: |
+          echo "Rolling back deployment..."
+          
+          # Example rollback logic:
+          # kubectl config use-context production
+          # kubectl rollout undo deployment/lead-import-service -n production
+          # kubectl rollout status deployment/lead-import-service -n production
+
+      - name: Verify rollback
+        run: |
+          sleep 30
+          echo "Verifying rollback..."
+          # Add verification logic
+
+      - name: Notify rollback
+        run: |
+          echo "Rollback completed!"
+          # Add notification logic
+
+  # Health Check
+  health-check:
+    name: Health Check
+    runs-on: ubuntu-latest
+    needs: deploy-production
+    if: github.event_name == 'release' || (github.ref == 'refs/heads/main' && github.event_name == 'push')
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Run health checks
+        run: |
+          # Wait for deployment to stabilize
+          sleep 120
+          
+          # Run comprehensive health checks
+          npm run health:check
+        env:
+          PRODUCTION_URL: ${{ secrets.PRODUCTION_URL }}
+
+      - name: Generate health report
+        run: |
+          # Generate health report
+          npm run health:report
+          
+          # Upload health report as artifact
+          echo "Health check completed successfully!"
+
+      - name: Upload health report
+        uses: actions/upload-artifact@v3
+        with:
+          name: health-report
+          path: health-report/
+
+  # Performance Monitoring
+  performance-monitoring:
+    name: Performance Monitoring
+    runs-on: ubuntu-latest
+    needs: health-check
+    if: github.event_name == 'release' || (github.ref == 'refs/heads/main' && github.event_name == 'push')
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Run performance monitoring
+        run: |
+          # Run performance tests against production
+          npm run performance:monitor
+        env:
+          PRODUCTION_URL: ${{ secrets.PRODUCTION_URL }}
+
+      - name: Generate performance report
+        run: |
+          # Generate performance report
+          npm run performance:report
+
+      - name: Upload performance report
+        uses: actions/upload-artifact@v3
+        with:
+          name: performance-report
+          path: performance-report/
+
+  # Final Notification
+  notify-success:
+    name: Notify Success
+    runs-on: ubuntu-latest
+    needs: [deploy-production, health-check, performance-monitoring]
+    if: success()
+
+    steps:
+      - name: Notify successful deployment
+        run: |
+          echo "🎉 Deployment completed successfully!"
+          echo "Environment: Production"
+          echo "Version: ${{ github.sha }}"
+          echo "Deployment URL: ${{ secrets.PRODUCTION_URL }}"
+          
+          # Add your notification logic here (Slack, email, etc.)
+          # Example for Slack:
+          # curl -X POST -H 'Content-type: application/json' \
+          #   --data '{"text":"🎉 Lead Import Service deployed successfully to production!"}' \
+          #   ${{ secrets.SLACK_WEBHOOK_URL }}
+
+  # Failure Notification
+  notify-failure:
+    name: Notify Failure
+    runs-on: ubuntu-latest
+    needs: [deploy-staging, deploy-production, health-check, performance-monitoring]
+    if: failure()
+
+    steps:
+      - name: Notify deployment failure
+        run: |
+          echo "❌ Deployment failed!"
+          echo "Check the workflow run at: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
+          
+          # Add your notification logic here (Slack, email, etc.)
+          # Example for Slack:
+          # curl -X POST -H 'Content-type: application/json' \
+          #   --data '{"text":"❌ Lead Import Service deployment failed! Check the logs for details."}' \
+          #   ${{ secrets.SLACK_WEBHOOK_URL }}
